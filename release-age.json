@@ -1,8 +1,16 @@
 {
   "packages": {
+    "claude-desktop": {
+      "first_seen": "2026-12-03T07:35:12Z",
+      "version": "18.19841.1"
+    },
     "t3code-bin": {
       "first_seen": "2026-11-26T21:39:17Z",
       "version": "0.1.13"
+    },
+    "visual-studio-code-bin": {
+      "first_seen": "2026-12-03T07:35:12Z",
+      "version": "1.149.0"
     }
   }
 }
