@@ -4,6 +4,10 @@
       "first_seen": "2026-12-03T07:35:12Z",
       "version": "18.19841.1"
     },
+    "gallery-dl": {
+      "first_seen": "2026-12-04T20:55:37Z",
+      "version": "1.32.22"
+    },
     "t3code-bin": {
       "first_seen": "2026-11-26T21:39:17Z",
       "version": "0.1.13"
