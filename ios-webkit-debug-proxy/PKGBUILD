@@ -1,0 +1,35 @@
+pkgname=ios-webkit-debug-proxy
+pkgver=1.9.3
+pkgrel=1
+pkgdesc='DevTools proxy (Chrome Remote Debugging Protocol) for iOS devices (Safari Remote Web Inspector)'
+arch=('x86_64')
+url='https://github.com/google/ios-webkit-debug-proxy'
+license=('BSD-3-Clause')
+depends=(
+    'glibc'
+    'libimobiledevice'
+    'libplist'
+    'libusbmuxd'
+    'openssl'
+    'usbmuxd'
+)
+conflicts=('ios-webkit-debug-proxy-git')
+source=(
+    "${pkgname}-${pkgver}.tar.gz::https://github.com/google/ios-webkit-debug-proxy/archive/refs/tags/v${pkgver}.tar.gz"
+)
+sha256sums=(
+    '799477f40f5429a8355641a80f4ba6f415cfc8b3af6a86ba4fd448cdf9be30a1'
+)
+
+build() {
+    cd "${pkgname}-${pkgver}"
+    NOCONFIGURE=1 ./autogen.sh
+    ./configure --prefix=/usr
+    make
+}
+
+package() {
+    cd "${pkgname}-${pkgver}"
+    make DESTDIR="${pkgdir}" install
+    install -Dm644 LICENSE.md "${pkgdir}/usr/share/licenses/${pkgname}/LICENSE.md"
+}
