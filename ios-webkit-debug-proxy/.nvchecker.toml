@@ -1,0 +1,5 @@
+[ios-webkit-debug-proxy]
+source = "github"
+github = "google/ios-webkit-debug-proxy"
+use_max_tag = true
+prefix = "v"
