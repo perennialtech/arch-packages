@@ -1,0 +1,3 @@
+[opencode-beta]
+source = "npm"
+npm = "@opencode/cli-linux-x64-baseline"
