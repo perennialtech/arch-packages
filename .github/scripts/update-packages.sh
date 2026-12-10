@@ -1,11 +1,16 @@
 #!/bin/bash
 # Check packages with .nvchecker.toml against upstream and open (or refresh)
-# one pull request per outdated package without auto-merging.
+# one pull request per outdated package.
 #
 # Enforces a minimum release age (default 72h) measured from when CI first
 # observes each (package, upstream_version) pair. State is stored in
 # release-age.json on an orphan git branch (default: ci/release-age) using git
 # plumbing so it never touches the working tree or master history.
+#
+# Per-package overrides (min_release_age, automerge) can be configured in
+# .github/update-policy.json. Packages with automerge enabled are build-verified
+# before merging, and any automerged run dispatches build-and-publish.yml since
+# merges performed with GITHUB_TOKEN do not trigger push workflows.
 set -euo pipefail
 
 dry_run=0
@@ -14,11 +19,13 @@ target_package=${TARGET_PACKAGE:-}
 min_release_age=${MIN_RELEASE_AGE:-72h}
 ignore_release_age=${IGNORE_RELEASE_AGE:-0}
 state_branch=${STATE_BRANCH:-ci/release-age}
+policy_file=${POLICY_FILE:-.github/update-policy.json}
+publish_workflow=${PUBLISH_WORKFLOW:-build-and-publish.yml}
 state_file=release-age.json
 now_epoch=${NOW_EPOCH:-}
 
 usage() {
-    printf 'Usage: %s [--dry-run] [--package NAME] [--base BRANCH] [--min-release-age DURATION] [--ignore-release-age] [--state-branch BRANCH] [--now EPOCH]\n' "$0" >&2
+    printf 'Usage: %s [--dry-run] [--package NAME] [--base BRANCH] [--min-release-age DURATION] [--ignore-release-age] [--policy-file FILE] [--state-branch BRANCH] [--now EPOCH]\n' "$0" >&2
 }
 
 while (( $# )); do
@@ -42,6 +49,10 @@ while (( $# )); do
         --ignore-release-age)
             ignore_release_age=1
             shift
+            ;;
+        --policy-file)
+            policy_file=${2:?missing policy file}
+            shift 2
             ;;
         --state-branch)
             state_branch=${2:?missing state branch}
@@ -147,6 +158,45 @@ fi
 root=$(git rev-parse --show-toplevel)
 cd "$root"
 
+policy_json='{"packages":{}}'
+if [[ -n $policy_file && -f $policy_file ]]; then
+    if ! jq -e '
+        type == "object" and
+        (.packages | type == "object") and
+        (.packages | to_entries | all(
+            (.value | type == "object") and
+            ((.value | has("automerge") | not) or (.value.automerge | type == "boolean")) and
+            ((.value | has("min_release_age") | not) or (.value.min_release_age | type == "string" or . == 0))
+        ))
+    ' "$policy_file" >/dev/null; then
+        printf 'Invalid policy file %s\n' "$policy_file" >&2
+        exit 1
+    fi
+    policy_json=$(jq -c '.' "$policy_file")
+    while IFS=$'\t' read -r _ p_age; do
+        parse_duration_seconds "$p_age" >/dev/null
+    done < <(jq -r '.packages | to_entries[] | select(.value | has("min_release_age")) | [.key, (.value.min_release_age | tostring)] | @tsv' <<<"$policy_json")
+fi
+
+policy_min_release_age_seconds() {
+    local pkg=$1 raw
+    raw=$(jq -r --arg pkg "$pkg" 'if (.packages[$pkg] | type == "object") and (.packages[$pkg] | has("min_release_age")) then (.packages[$pkg].min_release_age | tostring) else empty end' <<<"$policy_json")
+    if [[ -n $raw ]]; then
+        parse_duration_seconds "$raw"
+    else
+        printf '%s\n' "$min_release_age_seconds"
+    fi
+}
+
+policy_automerge() {
+    local pkg=$1
+    if jq -e --arg pkg "$pkg" '.packages[$pkg].automerge == true' <<<"$policy_json" >/dev/null 2>&1; then
+        printf '1\n'
+    else
+        printf '0\n'
+    fi
+}
+
 packages=()
 if [[ -n $target_package ]]; then
     target_package=${target_package%/}
@@ -194,6 +244,7 @@ read_ref_pkgver() {
 empty_state=$(jq -S -n '{packages: {}}')
 state_parent=""
 state_corrupted=0
+state_loaded=0
 initial_state=$empty_state
 state_json=$empty_state
 
@@ -219,6 +270,7 @@ load_release_age_state() {
         printf '::error title=Failed to query state branch::git ls-remote failed for %s (exit %s)\n' "$state_branch" "$ls_rc"
         exit 1
     fi
+    state_loaded=1
 }
 
 state_get_version() {
@@ -271,7 +323,19 @@ save_release_age_state() {
     git push origin "$commit:refs/heads/$state_branch"
 }
 
+need_release_age_state=0
 if (( min_release_age_seconds > 0 )); then
+    need_release_age_state=1
+else
+    for pkg in "${packages[@]}"; do
+        if (( $(policy_min_release_age_seconds "$pkg") > 0 )); then
+            need_release_age_state=1
+            break
+        fi
+    done
+fi
+
+if (( need_release_age_state )); then
     load_release_age_state
 fi
 
@@ -279,8 +343,46 @@ check_json=$(pkgctl version check --json --verbose "${packages[@]}")
 
 summary_rows=()
 failures=0
+automerged_count=0
+
+verify_and_automerge_pr() {
+    local pkg=$1 pr_number=$2 local_ver=$3 new_ver=$4 build_out build_rc=0
+
+    build_out=$(mktemp -d)
+    if ! bash "$root/.github/scripts/build-package.sh" "$pkg" "$build_out"; then
+        build_rc=$?
+    fi
+    rm -rf -- "$build_out"
+
+    if (( build_rc != 0 )); then
+        printf '::error title=Automerge build failed for %s::Build check failed for PR #%s (%s -> %s); leaving PR open\n' \
+            "$pkg" "$pr_number" "$local_ver" "$new_ver"
+        summary_rows+=("| \`$pkg\` | \`$local_ver\` | \`$new_ver\` | PR #${pr_number} open (automerge skipped: build failed) |")
+        failures=1
+        return 0
+    fi
+
+    if gh pr merge "$pr_number" --merge --delete-branch; then
+        printf '%s: automerged PR #%s (%s -> %s)\n' "$pkg" "$pr_number" "$local_ver" "$new_ver"
+        automerged_count=$((automerged_count + 1))
+        if (( state_loaded )); then
+            state_delete "$pkg"
+        fi
+        git fetch --no-tags --quiet origin "$base_branch"
+        summary_rows+=("| \`$pkg\` | \`$local_ver\` | \`$new_ver\` | Automerged PR #${pr_number} |")
+    else
+        printf '::error title=Automerge failed for %s::gh pr merge failed for PR #%s (%s -> %s)\n' \
+            "$pkg" "$pr_number" "$local_ver" "$new_ver"
+        summary_rows+=("| \`$pkg\` | \`$local_ver\` | \`$new_ver\` | PR #${pr_number} open (automerge failed) |")
+        failures=1
+    fi
+}
 
 while IFS=$'\t' read -r pkg status local_ver upstream_ver out_of_date message; do
+    pkg_min_age_seconds=$(policy_min_release_age_seconds "$pkg")
+    pkg_min_age_display=$(format_duration "$pkg_min_age_seconds")
+    pkg_automerge=$(policy_automerge "$pkg")
+
     if [[ $status == warning ]]; then
         printf '::warning title=Version check warning for %s::%s\n' "$pkg" "$message"
         summary_rows+=("| \`$pkg\` | \`$local_ver\` | \`$upstream_ver\` | Warning: ${message} |")
@@ -296,7 +398,7 @@ while IFS=$'\t' read -r pkg status local_ver upstream_ver out_of_date message; d
 
     if [[ $out_of_date != true ]]; then
         printf '%s: up to date (%s)\n' "$pkg" "$local_ver"
-        if (( min_release_age_seconds > 0 )); then
+        if (( state_loaded )); then
             state_delete "$pkg"
         fi
         summary_rows+=("| \`$pkg\` | \`$local_ver\` | \`$upstream_ver\` | Up to date |")
@@ -317,20 +419,38 @@ while IFS=$'\t' read -r pkg status local_ver upstream_ver out_of_date message; d
     if [[ -n $pr_number ]] && git rev-parse --verify --quiet "refs/remotes/origin/$branch" >/dev/null; then
         pr_ver=$(read_ref_pkgver "origin/$branch" "$pkg" || true)
         if [[ $pr_ver == "$upstream_ver" ]]; then
-            printf '%s: PR #%s already tracks %s; skipping\n' "$pkg" "$pr_number" "$upstream_ver"
-            if (( min_release_age_seconds > 0 )); then
+            if (( state_loaded )); then
                 tracked_ver=$(state_get_version "$pkg")
-                if [[ -n $tracked_ver && $tracked_ver != "$upstream_ver" ]]; then
+                if (( pkg_min_age_seconds == 0 )) || [[ -n $tracked_ver && $tracked_ver != "$upstream_ver" ]]; then
                     state_delete "$pkg"
                 fi
             fi
+            if (( pkg_automerge )); then
+                if (( dry_run )); then
+                    printf '[dry-run] %s: PR #%s already tracks %s (would build-verify and automerge)\n' \
+                        "$pkg" "$pr_number" "$upstream_ver"
+                    summary_rows+=("| \`$pkg\` | \`$local_ver\` | \`$upstream_ver\` | Dry run: would build-verify and automerge PR #${pr_number} |")
+                else
+                    git checkout --detach "origin/$branch"
+                    verify_and_automerge_pr "$pkg" "$pr_number" "$local_ver" "$upstream_ver"
+                fi
+                continue
+            fi
+            printf '%s: PR #%s already tracks %s; skipping\n' "$pkg" "$pr_number" "$upstream_ver"
             summary_rows+=("| \`$pkg\` | \`$local_ver\` | \`$upstream_ver\` | PR #${pr_number} already open |")
             continue
         fi
     fi
 
     age_note=""
-    if (( min_release_age_seconds > 0 )); then
+    if (( pkg_min_age_seconds == 0 )); then
+        if (( state_loaded )); then
+            state_delete "$pkg"
+        fi
+        if (( min_release_age_seconds > 0 )); then
+            age_note="Minimum release age is disabled for \`${pkg}\`."
+        fi
+    else
         tracked_ver=$(state_get_version "$pkg")
         first_seen=$(state_get_first_seen "$pkg")
         first_seen_epoch=""
@@ -344,25 +464,25 @@ while IFS=$'\t' read -r pkg status local_ver upstream_ver out_of_date message; d
         fi
 
         age_seconds=$((now_epoch - first_seen_epoch))
-        ready_epoch=$((first_seen_epoch + min_release_age_seconds))
+        ready_epoch=$((first_seen_epoch + pkg_min_age_seconds))
         age_display=$(format_duration "$age_seconds")
         first_seen_display=$(epoch_to_display "$first_seen_epoch")
         ready_display=$(epoch_to_display "$ready_epoch")
 
-        if (( age_seconds < min_release_age_seconds )); then
+        if (( age_seconds < pkg_min_age_seconds )); then
             if (( ignore_release_age == 0 )); then
                 printf '%s: deferring %s (first seen %s; age %s / %s; ready after %s)\n' \
-                    "$pkg" "$upstream_ver" "$first_seen" "$age_display" "$min_release_age_display" "$ready_display"
+                    "$pkg" "$upstream_ver" "$first_seen" "$age_display" "$pkg_min_age_display" "$ready_display"
                 if [[ -n $pr_number && -n $pr_ver ]]; then
-                    summary_rows+=("| \`$pkg\` | \`$local_ver\` | \`$upstream_ver\` | Deferred (${age_display} / ${min_release_age_display}; ready ${ready_display}; PR #${pr_number} stays on \`${pr_ver}\`) |")
+                    summary_rows+=("| \`$pkg\` | \`$local_ver\` | \`$upstream_ver\` | Deferred (${age_display} / ${pkg_min_age_display}; ready ${ready_display}; PR #${pr_number} stays on \`${pr_ver}\`) |")
                 else
-                    summary_rows+=("| \`$pkg\` | \`$local_ver\` | \`$upstream_ver\` | Deferred (${age_display} / ${min_release_age_display}; ready ${ready_display}) |")
+                    summary_rows+=("| \`$pkg\` | \`$local_ver\` | \`$upstream_ver\` | Deferred (${age_display} / ${pkg_min_age_display}; ready ${ready_display}) |")
                 fi
                 continue
             fi
-            age_note="Minimum release age (\`${min_release_age_display}\`) was bypassed via manual trigger (first observed ${first_seen_display}, age ${age_display})."
+            age_note="Minimum release age (\`${pkg_min_age_display}\`) was bypassed via manual trigger (first observed ${first_seen_display}, age ${age_display})."
         else
-            age_note="First observed by CI on ${first_seen_display} (met \`${min_release_age_display}\` minimum release age)."
+            age_note="First observed by CI on ${first_seen_display} (met \`${pkg_min_age_display}\` minimum release age)."
         fi
     fi
 
@@ -371,12 +491,16 @@ while IFS=$'\t' read -r pkg status local_ver upstream_ver out_of_date message; d
         git worktree add --detach "$tmp_wt" "origin/$base_branch" >/dev/null
         if (cd "$tmp_wt" && ./pkg bump "$pkg") && (cd "$tmp_wt/$pkg" && makepkg --printsrcinfo >/dev/null); then
             bumped_ver=$(read_pkgver "$tmp_wt/$pkg")
-            if (( min_release_age_seconds > 0 && ignore_release_age == 0 )) && [[ $bumped_ver != "$upstream_ver" ]]; then
+            if (( pkg_min_age_seconds > 0 && ignore_release_age == 0 )) && [[ $bumped_ver != "$upstream_ver" ]]; then
                 state_set "$pkg" "$bumped_ver" "$now_iso"
-                ready_display=$(epoch_to_display "$((now_epoch + min_release_age_seconds))")
+                ready_display=$(epoch_to_display "$((now_epoch + pkg_min_age_seconds))")
                 printf '[dry-run] %s: upstream changed to %s during bump; would defer until %s\n' \
                     "$pkg" "$bumped_ver" "$ready_display"
-                summary_rows+=("| \`$pkg\` | \`$local_ver\` | \`$bumped_ver\` | Dry run: deferred (0s / ${min_release_age_display}; ready ${ready_display}) |")
+                summary_rows+=("| \`$pkg\` | \`$local_ver\` | \`$bumped_ver\` | Dry run: deferred (0s / ${pkg_min_age_display}; ready ${ready_display}) |")
+            elif (( pkg_automerge )); then
+                printf '[dry-run] %s: bumped %s -> %s cleanly (would push %s, build-verify, and automerge)\n' \
+                    "$pkg" "$local_ver" "$bumped_ver" "$branch"
+                summary_rows+=("| \`$pkg\` | \`$local_ver\` | \`$bumped_ver\` | Dry run: ready for PR (would automerge) |")
             else
                 printf '[dry-run] %s: bumped %s -> %s cleanly (would push %s)\n' \
                     "$pkg" "$local_ver" "$bumped_ver" "$branch"
@@ -421,17 +545,17 @@ while IFS=$'\t' read -r pkg status local_ver upstream_ver out_of_date message; d
     fi
 
     new_ver=$(read_pkgver "$pkg")
-    if (( min_release_age_seconds > 0 && ignore_release_age == 0 )) && [[ $new_ver != "$upstream_ver" ]]; then
+    if (( pkg_min_age_seconds > 0 && ignore_release_age == 0 )) && [[ $new_ver != "$upstream_ver" ]]; then
         printf '%s: upstream moved from %s to %s during bump; deferring %s\n' \
             "$pkg" "$upstream_ver" "$new_ver" "$new_ver"
         git reset --hard "origin/$base_branch"
         git clean -fd -- "$pkg"
         state_set "$pkg" "$new_ver" "$now_iso"
-        ready_display=$(epoch_to_display "$((now_epoch + min_release_age_seconds))")
+        ready_display=$(epoch_to_display "$((now_epoch + pkg_min_age_seconds))")
         if [[ -n $pr_number && -n $pr_ver ]]; then
-            summary_rows+=("| \`$pkg\` | \`$local_ver\` | \`$new_ver\` | Deferred (0s / ${min_release_age_display}; ready ${ready_display}; PR #${pr_number} stays on \`${pr_ver}\`) |")
+            summary_rows+=("| \`$pkg\` | \`$local_ver\` | \`$new_ver\` | Deferred (0s / ${pkg_min_age_display}; ready ${ready_display}; PR #${pr_number} stays on \`${pr_ver}\`) |")
         else
-            summary_rows+=("| \`$pkg\` | \`$local_ver\` | \`$new_ver\` | Deferred (0s / ${min_release_age_display}; ready ${ready_display}) |")
+            summary_rows+=("| \`$pkg\` | \`$local_ver\` | \`$new_ver\` | Deferred (0s / ${pkg_min_age_display}; ready ${ready_display}) |")
         fi
         continue
     fi
@@ -439,9 +563,14 @@ while IFS=$'\t' read -r pkg status local_ver upstream_ver out_of_date message; d
     if [[ -n $pr_number ]] && git rev-parse --verify --quiet "refs/remotes/origin/$branch" >/dev/null; then
         pr_ver=$(read_ref_pkgver "origin/$branch" "$pkg" || true)
         if [[ $pr_ver == "$new_ver" ]]; then
-            printf '%s: PR #%s already tracks %s; skipping\n' "$pkg" "$pr_number" "$new_ver"
             git reset --hard "origin/$base_branch"
-            summary_rows+=("| \`$pkg\` | \`$local_ver\` | \`$new_ver\` | PR #${pr_number} already open |")
+            if (( pkg_automerge )); then
+                git checkout --detach "origin/$branch"
+                verify_and_automerge_pr "$pkg" "$pr_number" "$local_ver" "$new_ver"
+            else
+                printf '%s: PR #%s already tracks %s; skipping\n' "$pkg" "$pr_number" "$new_ver"
+                summary_rows+=("| \`$pkg\` | \`$local_ver\` | \`$new_ver\` | PR #${pr_number} already open |")
+            fi
             continue
         fi
     fi
@@ -469,7 +598,11 @@ EOF
     if [[ -n $pr_number ]]; then
         gh pr edit "$pr_number" --title "$pr_title" --body "$pr_body"
         printf '%s: updated PR #%s to %s\n' "$pkg" "$pr_number" "$new_ver"
-        summary_rows+=("| \`$pkg\` | \`$local_ver\` | \`$new_ver\` | Updated PR #${pr_number} |")
+        if (( pkg_automerge )); then
+            verify_and_automerge_pr "$pkg" "$pr_number" "$local_ver" "$new_ver"
+        else
+            summary_rows+=("| \`$pkg\` | \`$local_ver\` | \`$new_ver\` | Updated PR #${pr_number} |")
+        fi
     else
         pr_url=$(gh pr create \
             --base "$base_branch" \
@@ -477,7 +610,12 @@ EOF
             --title "$pr_title" \
             --body "$pr_body")
         printf '%s: opened %s\n' "$pkg" "$pr_url"
-        summary_rows+=("| \`$pkg\` | \`$local_ver\` | \`$new_ver\` | Opened ${pr_url} |")
+        if (( pkg_automerge )); then
+            pr_number=${pr_url##*/}
+            verify_and_automerge_pr "$pkg" "$pr_number" "$local_ver" "$new_ver"
+        else
+            summary_rows+=("| \`$pkg\` | \`$local_ver\` | \`$new_ver\` | Opened ${pr_url} |")
+        fi
     fi
 done < <(
     jq -r '.[] | [
@@ -490,12 +628,21 @@ done < <(
     ] | @tsv' <<<"$check_json"
 )
 
-if (( min_release_age_seconds > 0 )); then
+if (( state_loaded )); then
     if [[ -z $target_package ]]; then
         state_prune_missing_packages
     fi
     if ! save_release_age_state; then
         printf '::error title=Failed to persist release-age state::Could not push %s to %s\n' "$state_file" "$state_branch"
+        failures=1
+    fi
+fi
+
+if (( automerged_count > 0 && dry_run == 0 )); then
+    if gh workflow run "$publish_workflow" --ref "$base_branch"; then
+        printf 'Dispatched %s on %s after %s automerged PR(s)\n' "$publish_workflow" "$base_branch" "$automerged_count"
+    else
+        printf '::error title=Failed to dispatch publish workflow::Could not trigger %s on %s\n' "$publish_workflow" "$base_branch"
         failures=1
     fi
 fi
@@ -509,7 +656,7 @@ if [[ -n ${GITHUB_STEP_SUMMARY:-} ]]; then
         elif (( ignore_release_age )); then
             echo "Minimum release age: \`${min_release_age_display}\` (bypassed)"
         else
-            echo "Minimum release age: \`${min_release_age_display}\`"
+            echo "Minimum release age: \`${min_release_age_display}\` (per-package overrides in \`${policy_file}\`)"
         fi
         echo ""
         echo "| Package | Local | Upstream | Result |"

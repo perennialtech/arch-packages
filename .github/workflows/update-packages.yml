@@ -22,6 +22,7 @@ concurrency:
   cancel-in-progress: false
 
 permissions:
+  actions: write
   contents: write
   pull-requests: write
 
@@ -41,7 +42,8 @@ jobs:
             gnupg \
             jq \
             nvchecker \
-            pacman-contrib
+            pacman-contrib \
+            sudo
 
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -53,6 +55,8 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           id -u builder >/dev/null 2>&1 || useradd -m -s /bin/bash builder
+          printf 'builder ALL=(ALL) NOPASSWD: /usr/bin/pacman\n' > /etc/sudoers.d/builder-pacman
+          chmod 440 /etc/sudoers.d/builder-pacman
           chown -R builder:builder "${GITHUB_WORKSPACE}"
 
           install -d -m 700 -o builder -g builder /home/builder/.config/nvchecker

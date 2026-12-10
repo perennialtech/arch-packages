@@ -1,0 +1,12 @@
+{
+  "packages": {
+    "opencode-beta": {
+      "min_release_age": "0",
+      "automerge": true
+    },
+    "t3code-bin": {
+      "min_release_age": "0",
+      "automerge": true
+    }
+  }
+}
