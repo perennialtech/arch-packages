@@ -37,15 +37,20 @@ Two GitHub Actions workflows keep `[perennial]` up to date:
    hours (and on manual `workflow_dispatch`, optionally scoped to a single
    package). It checks every package with a `.nvchecker.toml`, runs `./pkg bump`
    for outdated packages, and opens or refreshes one pull request per package on
-   `update/<package>` without auto-merging.
+   `update/<package>`.
 
-   To guard against newly published or quickly yanked releases, the workflow
-   enforces a 72-hour minimum release age before bumping a package or
-   opening/updating its pull request. First-seen timestamps per `(package,
-   version)` are persisted in `release-age.json` on the orphan `ci/release-age`
-   branch; if upstream publishes a newer version before 72 hours elapse, the
-   timer resets for the new version. Manual `workflow_dispatch` runs can set
+   By default, the workflow enforces a 72-hour minimum release age before
+   bumping a package or opening/updating its pull request and leaves PRs open
+   for manual review. First-seen timestamps per `(package, version)` are
+   persisted in `release-age.json` on the orphan `ci/release-age` branch; if
+   upstream publishes a newer version before 72 hours elapse, the timer resets
+   for the new version. Manual `workflow_dispatch` runs can set
    `ignore_release_age` to bypass the wait for urgent updates.
+
+   Per-package overrides live in `.github/update-policy.json` (currently
+   disabling minimum release age and enabling build-verified automerge for
+   `opencode-beta` and `t3code-bin`, dispatching `build-and-publish.yml` after
+   automerging).
 2. **Build and publish packages (`.github/workflows/build-and-publish.yml`)**
    runs on every push to `master` (and on manual `workflow_dispatch`). It
    compares every package's `PKGBUILD` version against the live database on
