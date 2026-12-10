@@ -1,8 +1,8 @@
 {
   "packages": {
     "claude-desktop": {
-      "first_seen": "2026-12-05T07:55:42Z",
-      "version": "18.35363.2"
+      "first_seen": "2026-12-10T03:12:43Z",
+      "version": "18.57950.2"
     },
     "gallery-dl": {
       "first_seen": "2026-12-04T20:55:37Z",
@@ -13,8 +13,8 @@
       "version": "0.1.15"
     },
     "visual-studio-code-bin": {
-      "first_seen": "2026-12-08T18:38:09Z",
-      "version": "1.149.1"
+      "first_seen": "2026-12-10T03:12:43Z",
+      "version": "1.150.0"
     }
   }
 }
