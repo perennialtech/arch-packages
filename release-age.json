@@ -1,16 +1,16 @@
 {
   "packages": {
     "claude-desktop": {
-      "first_seen": "2026-12-18T05:29:58Z",
-      "version": "19.39161.1"
+      "first_seen": "2026-12-19T05:21:15Z",
+      "version": "19.39161.4"
     },
     "gallery-dl": {
       "first_seen": "2026-12-04T20:55:37Z",
       "version": "1.32.22"
     },
     "visual-studio-code-bin": {
-      "first_seen": "2026-12-15T14:00:45Z",
-      "version": "1.151.0"
+      "first_seen": "2026-12-19T05:21:15Z",
+      "version": "1.151.1"
     }
   }
 }
