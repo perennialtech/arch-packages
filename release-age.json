@@ -11,6 +11,10 @@
     "visual-studio-code-bin": {
       "first_seen": "2026-12-19T05:21:15Z",
       "version": "1.151.1"
+    },
+    "yay": {
+      "first_seen": "2026-12-21T15:34:57Z",
+      "version": "13.1.1"
     }
   }
 }
