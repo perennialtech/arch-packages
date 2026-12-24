@@ -83,6 +83,8 @@ build() {
     #      instead of recommending native harness subagents.
     #   3. Drop the t3_mcp_server_update rule (MCP servers are managed via
     #      cross-harness sync-mcp).
+    #   4. Drop the sentence forbidding forge CLIs in favor of pull_request_* /
+    #      ci_logs / ci_rerun (breaks on GitLab hosts where those are unsupported).
     # Fail closed if upstream rewords any target so auto-bumps do not ship
     # unpatched instructions silently.
     python3 - "${appdirs[0]}/resources" <<'PY'
@@ -145,6 +147,12 @@ mcp_old = "- Adding or changing an MCP server for T3 Code's agents: \\`t3_mcp_se
 if text.count(mcp_old) != 1:
     raise SystemExit("t3_mcp_server_update instruction not found exactly once; re-audit")
 text = text.replace(mcp_old, "", 1)
+
+# 4. Strip sentence forbidding forge CLIs in <pull_request_linking>.
+pr_cli_old = " When pull_request_* tools are listed, use them, ci_logs and ci_rerun for PRs and checks, not forge CLIs, unless the user asks."
+if text.count(pr_cli_old) != 1:
+    raise SystemExit("pull_request_* forge-CLI restriction not found exactly once; re-audit")
+text = text.replace(pr_cli_old, "", 1)
 
 new_bytes = text.encode("utf-8")
 delta = len(new_bytes) - orig_size
