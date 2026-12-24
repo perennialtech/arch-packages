@@ -5,7 +5,7 @@
 
 pkgname=t3code-bin
 pkgver=0.1.17
-pkgrel=1
+pkgrel=2
 pkgdesc='Desktop GUI for coding agents (Claude Code, Codex, and more)'
 arch=('x86_64')
 url='https://t3.codes'
@@ -53,6 +53,7 @@ optdepends=(
     'libayatana-appindicator: system tray icon'
     'xdg-desktop-portal: native file dialogs and desktop integration'
 )
+makedepends=('python')
 # Stripping prebuilt Electron binaries can corrupt embedded resources and
 # saves nothing; there is nothing to build a -debug package from.
 options=('!strip' '!debug')
@@ -63,12 +64,165 @@ source=(
 sha256sums=('24dff1b246b9e3979d06e4a3ba8165b99c20ead2d3efb6838c3cabbac61881de'
             'd6aedf0ced4587e54fe2742e71de649cad8388d94be1e6ac663a8798ef797507')
 
-package() {
+build() {
     # makepkg unpacks the .deb (an ar archive); data.tar.xz is the payload.
     rm -rf root
     mkdir root
     bsdtar -xf data.tar.xz -C root
 
+    local -a appdirs=(root/opt/*)
+    if (( ${#appdirs[@]} != 1 )) || [[ ! -x ${appdirs[0]}/t3code ]]; then
+        error "Unexpected /opt layout in .deb; re-audit"
+        return 1
+    fi
+
+    # Patch T3 Code's hardcoded orchestration prompt in app.asar in place
+    # (preserving app.asar.unpacked and every other entry verbatim):
+    #   1. Drop the instruction to paste prior findings into re-review briefs.
+    #   2. Always select T3 Code's built-in delegate_task-only subagent branch
+    #      instead of recommending native harness subagents.
+    #   3. Drop the t3_mcp_server_update rule (MCP servers are managed via
+    #      cross-harness sync-mcp).
+    #   4. Drop the sentence forbidding forge CLIs in favor of pull_request_* /
+    #      ci_logs / ci_rerun (breaks on GitLab hosts where those are unsupported).
+    # Fail closed if upstream rewords any target so auto-bumps do not ship
+    # unpatched instructions silently.
+    python3 - "${appdirs[0]}/resources" <<'PY'
+import hashlib
+import json
+import os
+import re
+import struct
+import sys
+from pathlib import Path
+
+resources = Path(sys.argv[1])
+asar_path = resources / "app.asar"
+
+with asar_path.open("rb") as f:
+    outer_size, header_size, inner_size, json_len = struct.unpack("<IIII", f.read(16))
+    if outer_size != 4 or header_size != inner_size + 4:
+        raise SystemExit(f"Unexpected ASAR pickle header: {(outer_size, header_size, inner_size, json_len)}")
+    header = json.loads(f.read(json_len))
+    data_start = 8 + header_size
+
+dist_files = header["files"]["apps"]["files"]["server"]["files"]["dist"]["files"]
+matches = [
+    (name, meta)
+    for name, meta in dist_files.items()
+    if name.startswith("orchestrationInstructions-") and name.endswith(".mjs")
+]
+if len(matches) != 1:
+    raise SystemExit(f"Expected 1 orchestrationInstructions module, found {len(matches)}; re-audit")
+
+mod_name, entry = matches[0]
+if entry.get("unpacked"):
+    raise SystemExit(f"{mod_name} is unexpectedly unpacked; re-audit")
+
+orig_offset = int(entry["offset"])
+orig_size = int(entry["size"])
+with asar_path.open("rb") as f:
+    f.seek(data_start + orig_offset)
+    orig_bytes = f.read(orig_size)
+
+text = orig_bytes.decode("utf-8")
+
+# 1. Strip prior-findings framing from re-review guidance.
+review_old = "- Start a new \\`delegate_task\\` by default for reviews and re-checks. Include the original brief, prior findings and objections."
+review_new = "- Start a new \\`delegate_task\\` by default for reviews and re-checks."
+if text.count(review_old) != 1:
+    raise SystemExit("Review framing instruction not found exactly once; re-audit")
+text = text.replace(review_old, review_new, 1)
+
+# 2. Always emit T3 Code's built-in delegate_task-only subagent bullet.
+subagent_re = re.compile(
+    r"\$\{[A-Za-z_$][A-Za-z0-9_$]*\?'Subagents: use your native tool(?:[^'\\]|\\.)+':'(Use `delegate_task` for subagents,(?:[^'\\]|\\.)+)'\}"
+)
+text, subagent_count = subagent_re.subn(r"${'\1'}", text)
+if subagent_count != 1:
+    raise SystemExit(f"Expected 1 subagent ternary match, found {subagent_count}; re-audit")
+
+# 3. Strip t3_mcp_server_update rule.
+mcp_old = "- Adding or changing an MCP server for T3 Code's agents: \\`t3_mcp_server_update\\`, never settings.json.\n"
+if text.count(mcp_old) != 1:
+    raise SystemExit("t3_mcp_server_update instruction not found exactly once; re-audit")
+text = text.replace(mcp_old, "", 1)
+
+# 4. Strip sentence forbidding forge CLIs in <pull_request_linking>.
+pr_cli_old = " When pull_request_* tools are listed, use them, ci_logs and ci_rerun for PRs and checks, not forge CLIs, unless the user asks."
+if text.count(pr_cli_old) != 1:
+    raise SystemExit("pull_request_* forge-CLI restriction not found exactly once; re-audit")
+text = text.replace(pr_cli_old, "", 1)
+
+new_bytes = text.encode("utf-8")
+delta = len(new_bytes) - orig_size
+entry["size"] = len(new_bytes)
+
+if "integrity" in entry:
+    block_size = int(entry["integrity"].get("blockSize", 4 * 1024 * 1024))
+    entry["integrity"]["hash"] = hashlib.sha256(new_bytes).hexdigest()
+    entry["integrity"]["blocks"] = [
+        hashlib.sha256(new_bytes[i : i + block_size]).hexdigest()
+        for i in range(0, max(1, len(new_bytes)), block_size)
+    ]
+
+def shift_offsets(node):
+    for meta in node.get("files", {}).values():
+        if "files" in meta:
+            shift_offsets(meta)
+        elif not meta.get("unpacked") and "offset" in meta:
+            off = int(meta["offset"])
+            if off > orig_offset:
+                meta["offset"] = str(off + delta)
+
+shift_offsets(header)
+
+new_json = json.dumps(header, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+pad = b"\x00" * ((4 - len(new_json) % 4) % 4)
+aligned_len = len(new_json) + len(pad)
+new_pickle = struct.pack("<IIII", 4, 8 + aligned_len, 4 + aligned_len, len(new_json)) + new_json + pad
+
+tmp_path = asar_path.with_suffix(".asar.tmp")
+chunk_size = 4 * 1024 * 1024
+with asar_path.open("rb") as src, tmp_path.open("wb") as dst:
+    dst.write(new_pickle)
+    src.seek(data_start)
+    remaining = orig_offset
+    while remaining > 0:
+        buf = src.read(min(chunk_size, remaining))
+        if not buf:
+            raise SystemExit("Unexpected EOF while copying prefix of app.asar")
+        dst.write(buf)
+        remaining -= len(buf)
+    dst.write(new_bytes)
+    src.seek(data_start + orig_offset + orig_size)
+    while True:
+        buf = src.read(chunk_size)
+        if not buf:
+            break
+        dst.write(buf)
+os.replace(tmp_path, asar_path)
+
+# Prune prebuilt V8 compile cache entry for the patched module if present.
+cache_dir = resources / "server-compile-cache"
+manifest_path = cache_dir / "manifest.json"
+if manifest_path.is_file():
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    target_mod = f"app.asar/apps/server/dist/{mod_name}"
+    kept = []
+    for item in manifest.get("entries", []):
+        if item.get("module") == target_mod:
+            stale = cache_dir / item["file"]
+            if stale.is_file():
+                stale.unlink()
+        else:
+            kept.append(item)
+    manifest["entries"] = kept
+    manifest_path.write_text(json.dumps(manifest, separators=(",", ":")), encoding="utf-8")
+PY
+}
+
+package() {
     local -a appdirs=(root/opt/*)
     if (( ${#appdirs[@]} != 1 )) || [[ ! -x ${appdirs[0]}/t3code ]]; then
         error "Unexpected /opt layout in .deb; re-audit"
