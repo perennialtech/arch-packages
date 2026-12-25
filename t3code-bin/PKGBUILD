@@ -5,7 +5,7 @@
 
 pkgname=t3code-bin
 pkgver=0.1.17
-pkgrel=2
+pkgrel=3
 pkgdesc='Desktop GUI for coding agents (Claude Code, Codex, and more)'
 arch=('x86_64')
 url='https://t3.codes'
@@ -44,6 +44,7 @@ depends=(
     'nss'
     'pango'
     'systemd-libs'
+    'util-linux'
     'util-linux-libs'
     'xdg-utils'
 )
@@ -61,7 +62,7 @@ source=(
     't3code.sh'
     "https://github.com/pingdotgg/t3code/releases/download/v${pkgver}/T3-Code-${pkgver}-amd64.deb"
 )
-sha256sums=('24dff1b246b9e3979d06e4a3ba8165b99c20ead2d3efb6838c3cabbac61881de'
+sha256sums=('b2f1f4412cacec2d80ba28296110dc8b874f872690bc93df83253add8faf7a5b'
             'd6aedf0ced4587e54fe2742e71de649cad8388d94be1e6ac663a8798ef797507')
 
 build() {
