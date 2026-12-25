@@ -6,13 +6,18 @@
 # overridden on the command line or in the flags file (or when invoked as a
 # Node runtime via ELECTRON_RUN_AS_NODE).
 #
+# Clamp RLIMIT_NICE to 0 so Chromium/Electron cannot raise its main thread to
+# negative nice values (e.g. -8) when the user session grants negative nice via
+# PAM limits; otherwise every child process T3 Code spawns (server, agents,
+# shells, builds) inherits negative nice and starves normal desktop processes.
+#
 # Extra flags can be placed in $XDG_CONFIG_HOME/t3code-flags.conf
 # (default ~/.config/t3code-flags.conf), one or more per line, with '#'
 # starting a comment.
 set -euo pipefail
 
 if [[ -n ${ELECTRON_RUN_AS_NODE:-} ]]; then
-  exec /usr/lib/t3code/t3code "$@"
+  exec prlimit --nice=0 -- /usr/lib/t3code/t3code "$@"
 fi
 
 flags=()
@@ -36,4 +41,4 @@ if [[ -n ${WAYLAND_DISPLAY:-} || ${XDG_SESSION_TYPE:-} == wayland ]]; then
   done
 fi
 
-exec /usr/lib/t3code/t3code "${platform[@]}" "${flags[@]}" "$@"
+exec prlimit --nice=0 -- /usr/lib/t3code/t3code "${platform[@]}" "${flags[@]}" "$@"
