@@ -4,8 +4,8 @@
 # matter on Arch are reproduced in package().
 
 pkgname=t3code-bin
-pkgver=0.1.17
-pkgrel=3
+pkgver=0.1.18
+pkgrel=1
 pkgdesc='Desktop GUI for coding agents (Claude Code, Codex, and more)'
 arch=('x86_64')
 url='https://t3.codes'
@@ -63,7 +63,7 @@ source=(
     "https://github.com/pingdotgg/t3code/releases/download/v${pkgver}/T3-Code-${pkgver}-amd64.deb"
 )
 sha256sums=('b2f1f4412cacec2d80ba28296110dc8b874f872690bc93df83253add8faf7a5b'
-            'd6aedf0ced4587e54fe2742e71de649cad8388d94be1e6ac663a8798ef797507')
+            '177b6ca73a4383200121d9f120a6d1120274c203c673d6f61b0d7e38d6a2c0c5')
 
 build() {
     # makepkg unpacks the .deb (an ar archive); data.tar.xz is the payload.
