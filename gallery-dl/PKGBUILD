@@ -2,7 +2,7 @@
 # <magunasu.b97@gmail.com>, contributor LLL2yu <lll2yu@protonmail.com>).
 
 pkgname=gallery-dl
-pkgver=1.32.19
+pkgver=1.32.23
 pkgrel=1
 pkgdesc='Command-line program to download image galleries and collections from several image hosting sites'
 arch=('any')
@@ -29,7 +29,7 @@ optdepends=(
 )
 source=("git+${url}.git#tag=v${pkgver}?signed")
 validpgpkeys=('3E09F5908333DD83DBDCE7375680CA389D365A88') # Mike Fährmann
-sha512sums=('ce970ee81d7cacc6a3a9617e30e74166404cbddcae13316baa6a7101b22527f4536054daa4a9f65fb2c5de1e60cc5608258ca04aab22b68161a37c914e99d3b0')
+sha512sums=('bc94864280a324033bedb8a8be414aa5ae52508a2ec1269072269d6282f265978fbe14a01f16e4b5d2fa5da8169e58ff7f21b748a95ee2cf40309643d8e9ff52')
 
 build() {
     cd "${pkgname}"
