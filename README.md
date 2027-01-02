@@ -49,8 +49,7 @@ Two GitHub Actions workflows keep `[perennial]` up to date:
 
    Per-package overrides live in `.github/update-policy.json` (currently
    disabling minimum release age and enabling build-verified automerge for
-   `opencode-beta` and `t3code-bin`, dispatching `build-and-publish.yml` after
-   automerging).
+   `opencode-beta`, dispatching `build-and-publish.yml` after automerging).
 2. **Build and publish packages (`.github/workflows/build-and-publish.yml`)**
    runs on every push to `master` (and on manual `workflow_dispatch`). It
    compares every package's `PKGBUILD` version against the live database on
